@@ -5,7 +5,6 @@ const {
   REST,
   Routes,
   SlashCommandBuilder,
-  SlashCommandSubcommandBuilder,
   EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
@@ -13,16 +12,11 @@ const {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  PermissionFlagsBits,
-  AttachmentBuilder
+  PermissionFlagsBits
 } = require('discord.js');
 
 const fs = require('fs');
 const crypto = require('crypto');
-
-// ================================
-// CONFIGURATION
-// ================================
 
 const client = new Client({
   intents: [
@@ -32,10 +26,6 @@ const client = new Client({
 });
 
 const DATA_FILE = './santa-data.json';
-
-// ================================
-// DATABASE
-// ================================
 
 function loadData() {
   const defaults = {
@@ -53,16 +43,9 @@ function loadData() {
       return defaults;
     }
 
-    const saved = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-
     return {
       ...defaults,
-      ...saved,
-      keys: saved.keys || {},
-      scripts: saved.scripts || {},
-      blacklist: saved.blacklist || [],
-      whitelist: saved.whitelist || [],
-      stats: saved.stats || {}
+      ...JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))
     };
   } catch (error) {
     console.error('Database error:', error);
@@ -76,42 +59,22 @@ function saveData() {
   fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
 }
 
-// ================================
-// WEBHOOK
-// ================================
-
 function sendWebhook(message) {
   const url = process.env.DISCORD_WEBHOOK_URL;
-
   if (!url) return;
 
   fetch(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       username: 'Santa Hub',
       content: message
     })
-  })
-    .then(response => {
-      if (!response.ok) {
-        console.error('Webhook error:', response.status);
-      }
-    })
-    .catch(error => {
-      console.error('Webhook error:', error.message);
-    });
+  }).catch(console.error);
 }
 
-// ================================
-// HELPERS
-// ================================
-
 function makeKey() {
-  return 'SANTA-' +
-    crypto.randomBytes(8).toString('hex').toUpperCase();
+  return 'SANTA-' + crypto.randomBytes(8).toString('hex').toUpperCase();
 }
 
 function makeScriptId() {
@@ -130,155 +93,146 @@ function isBlacklisted(userId) {
 }
 
 function hasBuyerRole(member) {
-  if (!data.buyerRoleId) return false;
-  return member.roles.cache.has(data.buyerRoleId);
+  return data.buyerRoleId &&
+    member.roles.cache.has(data.buyerRoleId);
 }
 
 function ensureStats(userId) {
   if (!data.stats[userId]) {
-    data.stats[userId] = {
-      redemptions: 0
-    };
+    data.stats[userId] = { redemptions: 0 };
   }
 }
 
-function getScriptChoices() {
-  return Object.entries(data.scripts).map(([id, script]) => ({
-    name: script.name.slice(0, 100),
-    value: id
-  }));
+function isExpired(keyData) {
+  return keyData.expiresAt !== null &&
+    keyData.expiresAt !== undefined &&
+    Date.now() >= keyData.expiresAt;
 }
 
-// ================================
-// SLASH COMMANDS
-// ================================
+function getDurationChoices() {
+  return [
+    { name: '1 Hour', value: '1h' },
+    { name: '1 Day', value: '1d' },
+    { name: '1 Week', value: '1w' },
+    { name: '1 Month', value: '1m' },
+    { name: '3 Months', value: '3m' },
+    { name: '6 Months', value: '6m' },
+    { name: '1 Year', value: '1y' },
+    { name: 'Lifetime', value: 'lifetime' }
+  ];
+}
+
+function calculateExpiry(duration) {
+  const now = Date.now();
+
+  const durations = {
+    '1h': 60 * 60 * 1000,
+    '1d': 24 * 60 * 60 * 1000,
+    '1w': 7 * 24 * 60 * 60 * 1000,
+    '1m': 30 * 24 * 60 * 60 * 1000,
+    '3m': 90 * 24 * 60 * 60 * 1000,
+    '6m': 180 * 24 * 60 * 60 * 1000,
+    '1y': 365 * 24 * 60 * 60 * 1000
+  };
+
+  if (duration === 'lifetime') return null;
+  return now + durations[duration];
+}
+
+function formatExpiry(timestamp) {
+  if (timestamp === null) return 'Lifetime';
+  return new Date(timestamp).toLocaleString('fr-FR');
+}
 
 const commands = [
-
-  // PANEL
   new SlashCommandBuilder()
     .setName('panel')
     .setDescription('Create the Santa Hub panel')
     .addStringOption(option =>
-      option
-        .setName('titre')
+      option.setName('titre')
         .setDescription('Panel title')
-        .setRequired(true)
-    )
+        .setRequired(true))
     .addStringOption(option =>
-      option
-        .setName('description')
+      option.setName('description')
         .setDescription('Panel description')
-        .setRequired(true)
-    ),
+        .setRequired(true)),
 
-  // CREATE GROUP
   new SlashCommandBuilder()
     .setName('create')
     .setDescription('Create Santa Hub items')
-
-    .addSubcommand(subcommand =>
-      subcommand
-        .setName('script')
-        .setDescription('Create a new script')
+    .addSubcommand(sub =>
+      sub.setName('script')
+        .setDescription('Create a script')
         .addStringOption(option =>
-          option
-            .setName('name')
+          option.setName('name')
             .setDescription('Script name')
-            .setRequired(true)
-        )
+            .setRequired(true))
         .addAttachmentOption(option =>
-          option
-            .setName('file')
-            .setDescription('Upload your script file')
-            .setRequired(true)
-        )
-    )
-
-    .addSubcommand(subcommand =>
-      subcommand
-        .setName('key')
-        .setDescription('Create a key for a user and script')
+          option.setName('file')
+            .setDescription('Script file')
+            .setRequired(true)))
+    .addSubcommand(sub =>
+      sub.setName('key')
+        .setDescription('Create a key')
         .addUserOption(option =>
-          option
-            .setName('user')
-            .setDescription('User who will receive the key')
-            .setRequired(true)
-        )
+          option.setName('user')
+            .setDescription('Key owner')
+            .setRequired(true))
         .addStringOption(option =>
-          option
-            .setName('script')
-            .setDescription('Choose a script')
+          option.setName('script')
+            .setDescription('Script')
             .setRequired(true)
-            .setAutocomplete(true)
-        )
-    ),
+            .setAutocomplete(true))
+        .addStringOption(option =>
+          option.setName('duration')
+            .setDescription('Key duration')
+            .setRequired(true)
+            .addChoices(...getDurationChoices()))),
 
-  // BUYER ROLE
   new SlashCommandBuilder()
     .setName('setbuyerrole')
-    .setDescription('Set the Buyer role')
+    .setDescription('Set Buyer role')
     .addRoleOption(option =>
-      option
-        .setName('role')
+      option.setName('role')
         .setDescription('Buyer role')
-        .setRequired(true)
-    ),
+        .setRequired(true)),
 
-  // FREEZE KEY
   new SlashCommandBuilder()
     .setName('freezekey')
     .setDescription('Freeze a key')
     .addStringOption(option =>
-      option
-        .setName('key')
-        .setDescription('Key to freeze')
-        .setRequired(true)
-    ),
+      option.setName('key')
+        .setDescription('Key')
+        .setRequired(true)),
 
-  // UNFREEZE KEY
   new SlashCommandBuilder()
     .setName('unfreezekey')
     .setDescription('Unfreeze a key')
     .addStringOption(option =>
-      option
-        .setName('key')
-        .setDescription('Key to unfreeze')
-        .setRequired(true)
-    ),
+      option.setName('key')
+        .setDescription('Key')
+        .setRequired(true)),
 
-  // BLACKLIST
   new SlashCommandBuilder()
     .setName('blacklist')
-    .setDescription('Blacklist a user')
+    .setDescription('Blacklist user')
     .addUserOption(option =>
-      option
-        .setName('user')
-        .setDescription('User to blacklist')
-        .setRequired(true)
-    ),
+      option.setName('user')
+        .setDescription('User')
+        .setRequired(true)),
 
-  // WHITELIST
   new SlashCommandBuilder()
     .setName('whitelist')
-    .setDescription('Whitelist a user')
+    .setDescription('Whitelist user')
     .addUserOption(option =>
-      option
-        .setName('user')
-        .setDescription('User to whitelist')
-        .setRequired(true)
-    ),
+      option.setName('user')
+        .setDescription('User')
+        .setRequired(true)),
 
-  // LIST KEYS
   new SlashCommandBuilder()
     .setName('listkeys')
-    .setDescription('Show all keys')
-
+    .setDescription('List all keys')
 ].map(command => command.toJSON());
-
-// ================================
-// BOT READY
-// ================================
 
 client.once('ready', async () => {
   console.log(`Santa Hub online as ${client.user.tag}`);
@@ -300,30 +254,23 @@ client.once('ready', async () => {
   sendWebhook('🎅 **Santa Hub is now online!**');
 });
 
-// ================================
-// INTERACTIONS
-// ================================
-
 client.on('interactionCreate', async interaction => {
   try {
-
-    // ============================
-    // AUTOCOMPLETE
-    // ============================
-
     if (interaction.isAutocomplete()) {
       if (
         interaction.commandName === 'create' &&
         interaction.options.getSubcommand() === 'key'
       ) {
-        const focused = interaction.options.getFocused()
-          .toLowerCase();
+        const focused = interaction.options.getFocused().toLowerCase();
 
-        const choices = getScriptChoices()
-          .filter(script =>
-            script.name.toLowerCase().includes(focused)
-          )
-          .slice(0, 25);
+        const choices = Object.entries(data.scripts)
+          .filter(([, script]) =>
+            script.name.toLowerCase().includes(focused))
+          .slice(0, 25)
+          .map(([id, script]) => ({
+            name: script.name.slice(0, 100),
+            value: id
+          }));
 
         return interaction.respond(choices);
       }
@@ -331,12 +278,7 @@ client.on('interactionCreate', async interaction => {
       return interaction.respond([]);
     }
 
-    // ============================
-    // SLASH COMMANDS
-    // ============================
-
     if (interaction.isChatInputCommand()) {
-
       const command = interaction.commandName;
 
       if (!isAdmin(interaction)) {
@@ -346,20 +288,13 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
-      // ==========================
-      // PANEL
-      // ==========================
-
       if (command === 'panel') {
         await interaction.deferReply({ ephemeral: true });
 
-        const title = interaction.options.getString('titre');
-        const description = interaction.options.getString('description');
-
         const embed = new EmbedBuilder()
           .setColor('#8B0000')
-          .setTitle(title)
-          .setDescription(description)
+          .setTitle(interaction.options.getString('titre'))
+          .setDescription(interaction.options.getString('description'))
           .setFooter({ text: 'Santa Hub' });
 
         const row = new ActionRowBuilder().addComponents(
@@ -368,19 +303,16 @@ client.on('interactionCreate', async interaction => {
             .setLabel('Redeem Key')
             .setEmoji('🔑')
             .setStyle(ButtonStyle.Success),
-
           new ButtonBuilder()
             .setCustomId('get_script')
             .setLabel('Get Script')
             .setEmoji('📜')
             .setStyle(ButtonStyle.Primary),
-
           new ButtonBuilder()
             .setCustomId('my_stats')
             .setLabel('My Stats')
             .setEmoji('📊')
             .setStyle(ButtonStyle.Secondary),
-
           new ButtonBuilder()
             .setCustomId('reset_hwid')
             .setLabel('Reset HWID')
@@ -393,54 +325,32 @@ client.on('interactionCreate', async interaction => {
           components: [row]
         });
 
-        return interaction.editReply({
-          content: '✅ Panel created successfully!'
-        });
+        return interaction.editReply('✅ Panel created!');
       }
 
-      // ==========================
-      // CREATE
-      // ==========================
-
       if (command === 'create') {
-        const subcommand = interaction.options.getSubcommand();
+        const sub = interaction.options.getSubcommand();
 
-        // CREATE SCRIPT
-        if (subcommand === 'script') {
+        if (sub === 'script') {
           await interaction.deferReply({ ephemeral: true });
 
           const name = interaction.options.getString('name');
           const attachment = interaction.options.getAttachment('file');
 
-          const extension = attachment.name
-            .split('.')
-            .pop()
-            .toLowerCase();
+          const extension = attachment.name.split('.').pop().toLowerCase();
 
-          const allowedExtensions = ['lua', 'luau', 'txt'];
-
-          if (!allowedExtensions.includes(extension)) {
-            return interaction.editReply({
-              content: '❌ Invalid file type. Upload a .lua, .luau or .txt file.'
-            });
+          if (!['lua', 'luau', 'txt'].includes(extension)) {
+            return interaction.editReply('❌ Invalid file type.');
           }
 
           if (attachment.size > 8 * 1024 * 1024) {
-            return interaction.editReply({
-              content: '❌ File is too large. Maximum size: 8 MB.'
-            });
+            return interaction.editReply('❌ Maximum file size is 8 MB.');
           }
 
           const response = await fetch(attachment.url);
+          if (!response.ok) throw new Error('Script download failed.');
 
-          if (!response.ok) {
-            throw new Error('Unable to download the uploaded script.');
-          }
-
-          const buffer = Buffer.from(
-            await response.arrayBuffer()
-          );
-
+          const buffer = Buffer.from(await response.arrayBuffer());
           const id = makeScriptId();
 
           data.scripts[id] = {
@@ -452,25 +362,14 @@ client.on('interactionCreate', async interaction => {
           };
 
           saveData();
+          sendWebhook(`📜 New script: ${name}`);
 
-          sendWebhook(
-            `📜 **New script created!**\nName: ${name}\nBy: ${interaction.user.tag}`
+          return interaction.editReply(
+            `✅ Script created!\nName: **${name}**\nID: \`${id}\``
           );
-
-          return interaction.editReply({
-            content:
-              `✅ Script created successfully!\n\n` +
-              `**Name:** ${name}\n` +
-              `**File:** ${attachment.name}\n` +
-              `**Script ID:** \`${id}\``
-          });
         }
 
-        // CREATE KEY
-        if (subcommand === 'key') {
-          const user = interaction.options.getUser('user');
-          const scriptId = interaction.options.getString('script');
-
+        if (sub === 'key') {
           if (Object.keys(data.scripts).length === 0) {
             return interaction.reply({
               content: 'You need to create a Script with /create script',
@@ -478,54 +377,54 @@ client.on('interactionCreate', async interaction => {
             });
           }
 
+          const user = interaction.options.getUser('user');
+          const scriptId = interaction.options.getString('script');
+          const duration = interaction.options.getString('duration');
           const script = data.scripts[scriptId];
 
           if (!script) {
             return interaction.reply({
-              content: '❌ Script not found. Please choose an existing script.',
+              content: '❌ Script not found.',
               ephemeral: true
             });
           }
 
           const key = makeKey();
+          const expiresAt = calculateExpiry(duration);
 
           data.keys[key] = {
             frozen: false,
             redeemedBy: null,
             userId: user.id,
             scriptId,
+            duration,
+            expiresAt,
             createdAt: new Date().toISOString(),
-            createdBy: interaction.user.id
+            createdBy: interaction.user.id,
+            robloxUserId: null
           };
 
           saveData();
 
-          sendWebhook(
-            `🔑 **New key created!**\nUser: ${user.tag}\nScript: ${script.name}\nKey: ${key}`
-          );
+          sendWebhook(`🔑 Key created for ${user.tag}: ${key}`);
 
           return interaction.reply({
             content:
-              `🔑 **Key created successfully!**\n\n` +
-              `**User:** ${user}\n` +
-              `**Script:** ${script.name}\n` +
-              `**Key:** \`${key}\``,
+              `🔑 **Key created!**\n\n` +
+              `User: ${user}\n` +
+              `Script: **${script.name}**\n` +
+              `Duration: **${duration}**\n` +
+              `Expiration: **${formatExpiry(expiresAt)}**\n` +
+              `Key: \`${key}\``,
             ephemeral: true
           });
         }
       }
 
-      // ==========================
-      // BUYER ROLE
-      // ==========================
-
       if (command === 'setbuyerrole') {
         const role = interaction.options.getRole('role');
-
         data.buyerRoleId = role.id;
         saveData();
-
-        sendWebhook(`🎭 Buyer role changed to ${role.name}`);
 
         return interaction.reply({
           content: `✅ Buyer role set to ${role}.`,
@@ -533,11 +432,7 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
-      // ==========================
-      // FREEZE KEY
-      // ==========================
-
-      if (command === 'freezekey') {
+      if (command === 'freezekey' || command === 'unfreezekey') {
         const key = interaction.options.getString('key');
 
         if (!data.keys[key]) {
@@ -547,149 +442,82 @@ client.on('interactionCreate', async interaction => {
           });
         }
 
-        data.keys[key].frozen = true;
+        data.keys[key].frozen = command === 'freezekey';
         saveData();
 
-        sendWebhook(`🧊 Key frozen: ${key}`);
-
         return interaction.reply({
-          content: '🧊 Key frozen successfully.',
+          content: command === 'freezekey'
+            ? '🧊 Key frozen.'
+            : '🔥 Key unfrozen.',
           ephemeral: true
         });
       }
 
-      // ==========================
-      // UNFREEZE KEY
-      // ==========================
-
-      if (command === 'unfreezekey') {
-        const key = interaction.options.getString('key');
-
-        if (!data.keys[key]) {
-          return interaction.reply({
-            content: '❌ Key not found.',
-            ephemeral: true
-          });
-        }
-
-        data.keys[key].frozen = false;
-        saveData();
-
-        sendWebhook(`🔥 Key unfrozen: ${key}`);
-
-        return interaction.reply({
-          content: '🔥 Key unfrozen successfully.',
-          ephemeral: true
-        });
-      }
-
-      // ==========================
-      // BLACKLIST
-      // ==========================
-
-      if (command === 'blacklist') {
+      if (command === 'blacklist' || command === 'whitelist') {
         const user = interaction.options.getUser('user');
+        const target = command === 'blacklist'
+          ? data.blacklist
+          : data.whitelist;
+        const opposite = command === 'blacklist'
+          ? data.whitelist
+          : data.blacklist;
 
-        if (!data.blacklist.includes(user.id)) {
-          data.blacklist.push(user.id);
-        }
+        if (!target.includes(user.id)) target.push(user.id);
 
-        data.whitelist = data.whitelist.filter(
-          id => id !== user.id
-        );
-
-        saveData();
-
-        sendWebhook(`🚫 User blacklisted: ${user.tag}`);
-
-        return interaction.reply({
-          content: `🚫 ${user.tag} has been blacklisted.`,
-          ephemeral: true
-        });
-      }
-
-      // ==========================
-      // WHITELIST
-      // ==========================
-
-      if (command === 'whitelist') {
-        const user = interaction.options.getUser('user');
-
-        if (!data.whitelist.includes(user.id)) {
-          data.whitelist.push(user.id);
-        }
-
-        data.blacklist = data.blacklist.filter(
-          id => id !== user.id
-        );
+        const index = opposite.indexOf(user.id);
+        if (index !== -1) opposite.splice(index, 1);
 
         saveData();
 
-        sendWebhook(`✅ User whitelisted: ${user.tag}`);
-
         return interaction.reply({
-          content: `✅ ${user.tag} has been whitelisted.`,
+          content: `✅ ${user.tag} updated.`,
           ephemeral: true
         });
       }
-
-      // ==========================
-      // LIST KEYS
-      // ==========================
 
       if (command === 'listkeys') {
-        const keys = Object.entries(data.keys);
+        const entries = Object.entries(data.keys);
 
-        if (keys.length === 0) {
+        if (!entries.length) {
           return interaction.reply({
             content: 'No keys found.',
             ephemeral: true
           });
         }
 
-        const list = keys.map(([key, info]) => {
+        const lines = entries.map(([key, info]) => {
           const status = info.frozen
             ? '🧊 Frozen'
-            : '✅ Active';
+            : isExpired(info)
+              ? '⌛ Expired'
+              : '✅ Active';
 
-          const user = info.userId
-            ? `<@${info.userId}>`
-            : 'No user assigned';
-
-          const script = data.scripts[info.scriptId]?.name
-            || 'Unknown script';
-
-          const redeemed = info.redeemedBy
-            ? 'Redeemed'
-            : 'Not redeemed';
+          const script = data.scripts[info.scriptId]?.name || 'Unknown';
 
           return (
             `🔑 \`${key}\`\n` +
-            `User: ${user}\n` +
+            `User: <@${info.userId}>\n` +
             `Script: ${script}\n` +
-            `Status: ${status} — ${redeemed}`
+            `Duration: ${info.duration || 'Lifetime'}\n` +
+            `Expires: ${formatExpiry(info.expiresAt ?? null)}\n` +
+            `Status: ${status}`
           );
         });
 
         return interaction.reply({
-          content: list.join('\n\n').slice(0, 1900),
+          content: lines.join('\n\n').slice(0, 1900),
           ephemeral: true
         });
       }
     }
 
-    // ============================
-    // BUTTONS
-    // ============================
-
     if (interaction.isButton()) {
-
       if (interaction.customId === 'redeem_key') {
         const modal = new ModalBuilder()
           .setCustomId('redeem_modal')
           .setTitle('Redeem Santa Hub Key');
 
-        const keyInput = new TextInputBuilder()
+        const input = new TextInputBuilder()
           .setCustomId('key_input')
           .setLabel('Enter your key')
           .setPlaceholder('SANTA-XXXXXXXX')
@@ -697,7 +525,7 @@ client.on('interactionCreate', async interaction => {
           .setRequired(true);
 
         modal.addComponents(
-          new ActionRowBuilder().addComponents(keyInput)
+          new ActionRowBuilder().addComponents(input)
         );
 
         return interaction.showModal(modal);
@@ -718,44 +546,23 @@ client.on('interactionCreate', async interaction => {
       }
 
       if (interaction.customId === 'get_script') {
-        const userKeys = Object.values(data.keys).filter(key =>
+        const keyData = Object.values(data.keys).find(key =>
           key.userId === interaction.user.id &&
           key.redeemedBy === interaction.user.id &&
-          !key.frozen
-        );
-
-        if (userKeys.length === 0) {
-          return interaction.reply({
-            content: '❌ You do not have an active redeemed script key.',
-            ephemeral: true
-          });
-        }
-
-        const keyData = userKeys.find(key =>
-          data.scripts[key.scriptId]
+          !key.frozen &&
+          !isExpired(key)
         );
 
         if (!keyData) {
           return interaction.reply({
-            content: '❌ Your script could not be found.',
+            content: '❌ No active script key found.',
             ephemeral: true
           });
         }
 
-        const script = data.scripts[keyData.scriptId];
-
-        const fileBuffer = Buffer.from(
-          script.content,
-          'base64'
-        );
-
-        const file = new AttachmentBuilder(fileBuffer, {
-          name: script.fileName
-        });
-
         return interaction.reply({
-          content: `📜 Here is your script: **${script.name}**`,
-          files: [file],
+          content:
+            '✅ Your key is active. Script access must be checked by your Roblox game server.',
           ephemeral: true
         });
       }
@@ -770,10 +577,7 @@ client.on('interactionCreate', async interaction => {
               .setTitle('📊 Your Santa Hub Stats')
               .addFields({
                 name: 'Key redemptions',
-                value: String(
-                  data.stats[interaction.user.id].redemptions
-                ),
-                inline: true
+                value: String(data.stats[interaction.user.id].redemptions)
               })
           ],
           ephemeral: true
@@ -782,23 +586,18 @@ client.on('interactionCreate', async interaction => {
 
       if (interaction.customId === 'reset_hwid') {
         return interaction.reply({
-          content: '⚙️ Device access management is not configured yet.',
+          content: '⚙️ Installation reset is not configured yet.',
           ephemeral: true
         });
       }
     }
 
-    // ============================
-    // REDEEM MODAL
-    // ============================
-
     if (
       interaction.isModalSubmit() &&
       interaction.customId === 'redeem_modal'
     ) {
-      const key = interaction.fields
-        .getTextInputValue('key_input')
-        .trim();
+      const key = interaction.fields.getTextInputValue('key_input').trim();
+      const keyData = data.keys[key];
 
       if (isBlacklisted(interaction.user.id)) {
         return interaction.reply({
@@ -806,8 +605,6 @@ client.on('interactionCreate', async interaction => {
           ephemeral: true
         });
       }
-
-      const keyData = data.keys[key];
 
       if (!keyData) {
         return interaction.reply({
@@ -819,6 +616,13 @@ client.on('interactionCreate', async interaction => {
       if (keyData.frozen) {
         return interaction.reply({
           content: '🧊 This key is frozen.',
+          ephemeral: true
+        });
+      }
+
+      if (isExpired(keyData)) {
+        return interaction.reply({
+          content: '⌛ This key has expired.',
           ephemeral: true
         });
       }
@@ -839,7 +643,7 @@ client.on('interactionCreate', async interaction => {
 
       if (!data.scripts[keyData.scriptId]) {
         return interaction.reply({
-          content: '❌ The script linked to this key no longer exists.',
+          content: '❌ Script not found.',
           ephemeral: true
         });
       }
@@ -851,21 +655,15 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
-      const role = interaction.guild.roles.cache.get(
-        data.buyerRoleId
-      );
-
+      const role = interaction.guild.roles.cache.get(data.buyerRoleId);
       if (!role) {
         return interaction.reply({
-          content: '❌ Buyer role not found. Configure it again.',
+          content: '❌ Buyer role not found.',
           ephemeral: true
         });
       }
 
-      const member = await interaction.guild.members.fetch(
-        interaction.user.id
-      );
-
+      const member = await interaction.guild.members.fetch(interaction.user.id);
       await member.roles.add(role);
 
       keyData.redeemedBy = interaction.user.id;
@@ -875,24 +673,19 @@ client.on('interactionCreate', async interaction => {
 
       saveData();
 
-      sendWebhook(
-        `🎉 **Key redeemed!**\nUser: ${interaction.user.tag}\nScript: ${data.scripts[keyData.scriptId].name}\nKey: ${key}`
-      );
+      sendWebhook(`🎉 Key redeemed by ${interaction.user.tag}`);
 
       return interaction.reply({
-        content:
-          `🎉 Key successfully redeemed!\n` +
-          `You received the Buyer role and access to **${data.scripts[keyData.scriptId].name}**.`,
+        content: `🎉 Key redeemed! Access to **${data.scripts[keyData.scriptId].name}** activated.`,
         ephemeral: true
       });
     }
-
   } catch (error) {
     console.error('Interaction error:', error);
 
     if (interaction.isRepliable()) {
       const message = {
-        content: `❌ An error occurred. Please try again.\nError code: \`${error.code || 'UNKNOWN'}\``,
+        content: `❌ An error occurred.\nError code: \`${error.code || 'UNKNOWN'}\``,
         ephemeral: true
       };
 
@@ -904,10 +697,6 @@ client.on('interactionCreate', async interaction => {
     }
   }
 });
-
-// ================================
-// START BOT
-// ================================
 
 if (!process.env.DISCORD_TOKEN) {
   console.error('❌ DISCORD_TOKEN is missing!');
