@@ -5,6 +5,7 @@ const {
   REST,
   Routes,
   SlashCommandBuilder,
+  SlashCommandSubcommandBuilder,
   EmbedBuilder,
   ActionRowBuilder,
   ButtonBuilder,
@@ -12,7 +13,8 @@ const {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  PermissionFlagsBits
+  PermissionFlagsBits,
+  AttachmentBuilder
 } = require('discord.js');
 
 const fs = require('fs');
@@ -38,6 +40,7 @@ const DATA_FILE = './santa-data.json';
 function loadData() {
   const defaults = {
     keys: {},
+    scripts: {},
     blacklist: [],
     whitelist: [],
     buyerRoleId: null,
@@ -50,11 +53,16 @@ function loadData() {
       return defaults;
     }
 
-    const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const saved = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
 
     return {
       ...defaults,
-      ...data
+      ...saved,
+      keys: saved.keys || {},
+      scripts: saved.scripts || {},
+      blacklist: saved.blacklist || [],
+      whitelist: saved.whitelist || [],
+      stats: saved.stats || {}
     };
   } catch (error) {
     console.error('Database error:', error);
@@ -102,7 +110,12 @@ function sendWebhook(message) {
 // ================================
 
 function makeKey() {
-  return 'SANTA-' + crypto.randomBytes(8).toString('hex').toUpperCase();
+  return 'SANTA-' +
+    crypto.randomBytes(8).toString('hex').toUpperCase();
+}
+
+function makeScriptId() {
+  return crypto.randomBytes(5).toString('hex');
 }
 
 function isAdmin(interaction) {
@@ -129,12 +142,20 @@ function ensureStats(userId) {
   }
 }
 
+function getScriptChoices() {
+  return Object.entries(data.scripts).map(([id, script]) => ({
+    name: script.name.slice(0, 100),
+    value: id
+  }));
+}
+
 // ================================
 // SLASH COMMANDS
 // ================================
 
 const commands = [
 
+  // PANEL
   new SlashCommandBuilder()
     .setName('panel')
     .setDescription('Create the Santa Hub panel')
@@ -151,6 +172,49 @@ const commands = [
         .setRequired(true)
     ),
 
+  // CREATE GROUP
+  new SlashCommandBuilder()
+    .setName('create')
+    .setDescription('Create Santa Hub items')
+
+    .addSubcommand(subcommand =>
+      subcommand
+        .setName('script')
+        .setDescription('Create a new script')
+        .addStringOption(option =>
+          option
+            .setName('name')
+            .setDescription('Script name')
+            .setRequired(true)
+        )
+        .addAttachmentOption(option =>
+          option
+            .setName('file')
+            .setDescription('Upload your script file')
+            .setRequired(true)
+        )
+    )
+
+    .addSubcommand(subcommand =>
+      subcommand
+        .setName('key')
+        .setDescription('Create a key for a user and script')
+        .addUserOption(option =>
+          option
+            .setName('user')
+            .setDescription('User who will receive the key')
+            .setRequired(true)
+        )
+        .addStringOption(option =>
+          option
+            .setName('script')
+            .setDescription('Choose a script')
+            .setRequired(true)
+            .setAutocomplete(true)
+        )
+    ),
+
+  // BUYER ROLE
   new SlashCommandBuilder()
     .setName('setbuyerrole')
     .setDescription('Set the Buyer role')
@@ -161,10 +225,7 @@ const commands = [
         .setRequired(true)
     ),
 
-  new SlashCommandBuilder()
-    .setName('createkey')
-    .setDescription('Create a new key'),
-
+  // FREEZE KEY
   new SlashCommandBuilder()
     .setName('freezekey')
     .setDescription('Freeze a key')
@@ -175,6 +236,7 @@ const commands = [
         .setRequired(true)
     ),
 
+  // UNFREEZE KEY
   new SlashCommandBuilder()
     .setName('unfreezekey')
     .setDescription('Unfreeze a key')
@@ -185,6 +247,7 @@ const commands = [
         .setRequired(true)
     ),
 
+  // BLACKLIST
   new SlashCommandBuilder()
     .setName('blacklist')
     .setDescription('Blacklist a user')
@@ -195,6 +258,7 @@ const commands = [
         .setRequired(true)
     ),
 
+  // WHITELIST
   new SlashCommandBuilder()
     .setName('whitelist')
     .setDescription('Whitelist a user')
@@ -205,6 +269,7 @@ const commands = [
         .setRequired(true)
     ),
 
+  // LIST KEYS
   new SlashCommandBuilder()
     .setName('listkeys')
     .setDescription('Show all keys')
@@ -243,6 +308,30 @@ client.on('interactionCreate', async interaction => {
   try {
 
     // ============================
+    // AUTOCOMPLETE
+    // ============================
+
+    if (interaction.isAutocomplete()) {
+      if (
+        interaction.commandName === 'create' &&
+        interaction.options.getSubcommand() === 'key'
+      ) {
+        const focused = interaction.options.getFocused()
+          .toLowerCase();
+
+        const choices = getScriptChoices()
+          .filter(script =>
+            script.name.toLowerCase().includes(focused)
+          )
+          .slice(0, 25);
+
+        return interaction.respond(choices);
+      }
+
+      return interaction.respond([]);
+    }
+
+    // ============================
     // SLASH COMMANDS
     // ============================
 
@@ -250,21 +339,19 @@ client.on('interactionCreate', async interaction => {
 
       const command = interaction.commandName;
 
-      // ADMIN CHECK
-      if (command !== 'panel' && !isAdmin(interaction)) {
+      if (!isAdmin(interaction)) {
         return interaction.reply({
-          content: '❌ You are not allowed to use this command.',
+          content: '❌ Administrator permission required.',
           ephemeral: true
         });
       }
 
+      // ==========================
+      // PANEL
+      // ==========================
+
       if (command === 'panel') {
-        if (!isAdmin(interaction)) {
-          return interaction.reply({
-            content: '❌ Administrator permission required.',
-            ephemeral: true
-          });
-        }
+        await interaction.deferReply({ ephemeral: true });
 
         const title = interaction.options.getString('titre');
         const description = interaction.options.getString('description');
@@ -306,11 +393,131 @@ client.on('interactionCreate', async interaction => {
           components: [row]
         });
 
-        return interaction.reply({
-          content: '✅ Panel created successfully!',
-          ephemeral: true
+        return interaction.editReply({
+          content: '✅ Panel created successfully!'
         });
       }
+
+      // ==========================
+      // CREATE
+      // ==========================
+
+      if (command === 'create') {
+        const subcommand = interaction.options.getSubcommand();
+
+        // CREATE SCRIPT
+        if (subcommand === 'script') {
+          await interaction.deferReply({ ephemeral: true });
+
+          const name = interaction.options.getString('name');
+          const attachment = interaction.options.getAttachment('file');
+
+          const extension = attachment.name
+            .split('.')
+            .pop()
+            .toLowerCase();
+
+          const allowedExtensions = ['lua', 'luau', 'txt'];
+
+          if (!allowedExtensions.includes(extension)) {
+            return interaction.editReply({
+              content: '❌ Invalid file type. Upload a .lua, .luau or .txt file.'
+            });
+          }
+
+          if (attachment.size > 8 * 1024 * 1024) {
+            return interaction.editReply({
+              content: '❌ File is too large. Maximum size: 8 MB.'
+            });
+          }
+
+          const response = await fetch(attachment.url);
+
+          if (!response.ok) {
+            throw new Error('Unable to download the uploaded script.');
+          }
+
+          const buffer = Buffer.from(
+            await response.arrayBuffer()
+          );
+
+          const id = makeScriptId();
+
+          data.scripts[id] = {
+            name,
+            fileName: attachment.name,
+            content: buffer.toString('base64'),
+            createdBy: interaction.user.id,
+            createdAt: new Date().toISOString()
+          };
+
+          saveData();
+
+          sendWebhook(
+            `📜 **New script created!**\nName: ${name}\nBy: ${interaction.user.tag}`
+          );
+
+          return interaction.editReply({
+            content:
+              `✅ Script created successfully!\n\n` +
+              `**Name:** ${name}\n` +
+              `**File:** ${attachment.name}\n` +
+              `**Script ID:** \`${id}\``
+          });
+        }
+
+        // CREATE KEY
+        if (subcommand === 'key') {
+          const user = interaction.options.getUser('user');
+          const scriptId = interaction.options.getString('script');
+
+          if (Object.keys(data.scripts).length === 0) {
+            return interaction.reply({
+              content: 'You need to create a Script with /create script',
+              ephemeral: true
+            });
+          }
+
+          const script = data.scripts[scriptId];
+
+          if (!script) {
+            return interaction.reply({
+              content: '❌ Script not found. Please choose an existing script.',
+              ephemeral: true
+            });
+          }
+
+          const key = makeKey();
+
+          data.keys[key] = {
+            frozen: false,
+            redeemedBy: null,
+            userId: user.id,
+            scriptId,
+            createdAt: new Date().toISOString(),
+            createdBy: interaction.user.id
+          };
+
+          saveData();
+
+          sendWebhook(
+            `🔑 **New key created!**\nUser: ${user.tag}\nScript: ${script.name}\nKey: ${key}`
+          );
+
+          return interaction.reply({
+            content:
+              `🔑 **Key created successfully!**\n\n` +
+              `**User:** ${user}\n` +
+              `**Script:** ${script.name}\n` +
+              `**Key:** \`${key}\``,
+            ephemeral: true
+          });
+        }
+      }
+
+      // ==========================
+      // BUYER ROLE
+      // ==========================
 
       if (command === 'setbuyerrole') {
         const role = interaction.options.getRole('role');
@@ -326,24 +533,9 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
-      if (command === 'createkey') {
-        const key = makeKey();
-
-        data.keys[key] = {
-          frozen: false,
-          redeemedBy: null,
-          createdAt: new Date().toISOString()
-        };
-
-        saveData();
-
-        sendWebhook(`🔑 New key created: ${key}`);
-
-        return interaction.reply({
-          content: `🔑 Your new key:\n\`${key}\``,
-          ephemeral: true
-        });
-      }
+      // ==========================
+      // FREEZE KEY
+      // ==========================
 
       if (command === 'freezekey') {
         const key = interaction.options.getString('key');
@@ -366,6 +558,10 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      // ==========================
+      // UNFREEZE KEY
+      // ==========================
+
       if (command === 'unfreezekey') {
         const key = interaction.options.getString('key');
 
@@ -387,6 +583,10 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      // ==========================
+      // BLACKLIST
+      // ==========================
+
       if (command === 'blacklist') {
         const user = interaction.options.getUser('user');
 
@@ -394,7 +594,9 @@ client.on('interactionCreate', async interaction => {
           data.blacklist.push(user.id);
         }
 
-        data.whitelist = data.whitelist.filter(id => id !== user.id);
+        data.whitelist = data.whitelist.filter(
+          id => id !== user.id
+        );
 
         saveData();
 
@@ -406,6 +608,10 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      // ==========================
+      // WHITELIST
+      // ==========================
+
       if (command === 'whitelist') {
         const user = interaction.options.getUser('user');
 
@@ -413,7 +619,9 @@ client.on('interactionCreate', async interaction => {
           data.whitelist.push(user.id);
         }
 
-        data.blacklist = data.blacklist.filter(id => id !== user.id);
+        data.blacklist = data.blacklist.filter(
+          id => id !== user.id
+        );
 
         saveData();
 
@@ -424,6 +632,10 @@ client.on('interactionCreate', async interaction => {
           ephemeral: true
         });
       }
+
+      // ==========================
+      // LIST KEYS
+      // ==========================
 
       if (command === 'listkeys') {
         const keys = Object.entries(data.keys);
@@ -436,16 +648,31 @@ client.on('interactionCreate', async interaction => {
         }
 
         const list = keys.map(([key, info]) => {
-          const status = info.frozen ? '🧊 Frozen' : '✅ Active';
+          const status = info.frozen
+            ? '🧊 Frozen'
+            : '✅ Active';
+
+          const user = info.userId
+            ? `<@${info.userId}>`
+            : 'No user assigned';
+
+          const script = data.scripts[info.scriptId]?.name
+            || 'Unknown script';
+
           const redeemed = info.redeemedBy
-            ? `Redeemed by ${info.redeemedBy}`
+            ? 'Redeemed'
             : 'Not redeemed';
 
-          return `\`${key}\` — ${status} — ${redeemed}`;
+          return (
+            `🔑 \`${key}\`\n` +
+            `User: ${user}\n` +
+            `Script: ${script}\n` +
+            `Status: ${status} — ${redeemed}`
+          );
         });
 
         return interaction.reply({
-          content: list.join('\n').slice(0, 1900),
+          content: list.join('\n\n').slice(0, 1900),
           ephemeral: true
         });
       }
@@ -491,8 +718,44 @@ client.on('interactionCreate', async interaction => {
       }
 
       if (interaction.customId === 'get_script') {
+        const userKeys = Object.values(data.keys).filter(key =>
+          key.userId === interaction.user.id &&
+          key.redeemedBy === interaction.user.id &&
+          !key.frozen
+        );
+
+        if (userKeys.length === 0) {
+          return interaction.reply({
+            content: '❌ You do not have an active redeemed script key.',
+            ephemeral: true
+          });
+        }
+
+        const keyData = userKeys.find(key =>
+          data.scripts[key.scriptId]
+        );
+
+        if (!keyData) {
+          return interaction.reply({
+            content: '❌ Your script could not be found.',
+            ephemeral: true
+          });
+        }
+
+        const script = data.scripts[keyData.scriptId];
+
+        const fileBuffer = Buffer.from(
+          script.content,
+          'base64'
+        );
+
+        const file = new AttachmentBuilder(fileBuffer, {
+          name: script.fileName
+        });
+
         return interaction.reply({
-          content: '✅ Access confirmed. Game integration is not configured yet.',
+          content: `📜 Here is your script: **${script.name}**`,
+          files: [file],
           ephemeral: true
         });
       }
@@ -507,7 +770,9 @@ client.on('interactionCreate', async interaction => {
               .setTitle('📊 Your Santa Hub Stats')
               .addFields({
                 name: 'Key redemptions',
-                value: String(data.stats[interaction.user.id].redemptions),
+                value: String(
+                  data.stats[interaction.user.id].redemptions
+                ),
                 inline: true
               })
           ],
@@ -531,7 +796,9 @@ client.on('interactionCreate', async interaction => {
       interaction.isModalSubmit() &&
       interaction.customId === 'redeem_modal'
     ) {
-      const key = interaction.fields.getTextInputValue('key_input').trim();
+      const key = interaction.fields
+        .getTextInputValue('key_input')
+        .trim();
 
       if (isBlacklisted(interaction.user.id)) {
         return interaction.reply({
@@ -563,6 +830,20 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      if (keyData.userId !== interaction.user.id) {
+        return interaction.reply({
+          content: '❌ This key is assigned to another user.',
+          ephemeral: true
+        });
+      }
+
+      if (!data.scripts[keyData.scriptId]) {
+        return interaction.reply({
+          content: '❌ The script linked to this key no longer exists.',
+          ephemeral: true
+        });
+      }
+
       if (!data.buyerRoleId) {
         return interaction.reply({
           content: '❌ Buyer role has not been configured.',
@@ -570,7 +851,9 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
-      const role = interaction.guild.roles.cache.get(data.buyerRoleId);
+      const role = interaction.guild.roles.cache.get(
+        data.buyerRoleId
+      );
 
       if (!role) {
         return interaction.reply({
@@ -593,11 +876,13 @@ client.on('interactionCreate', async interaction => {
       saveData();
 
       sendWebhook(
-        `🎉 **Key redeemed!**\nUser: ${interaction.user.tag}\nKey: ${key}`
+        `🎉 **Key redeemed!**\nUser: ${interaction.user.tag}\nScript: ${data.scripts[keyData.scriptId].name}\nKey: ${key}`
       );
 
       return interaction.reply({
-        content: '🎉 Key successfully redeemed! You received the Buyer role.',
+        content:
+          `🎉 Key successfully redeemed!\n` +
+          `You received the Buyer role and access to **${data.scripts[keyData.scriptId].name}**.`,
         ephemeral: true
       });
     }
@@ -605,11 +890,17 @@ client.on('interactionCreate', async interaction => {
   } catch (error) {
     console.error('Interaction error:', error);
 
-    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-      await interaction.reply({
-        content: '❌ An error occurred. Please try again.',
+    if (interaction.isRepliable()) {
+      const message = {
+        content: `❌ An error occurred. Please try again.\nError code: \`${error.code || 'UNKNOWN'}\``,
         ephemeral: true
-      }).catch(() => {});
+      };
+
+      if (interaction.deferred) {
+        await interaction.editReply(message).catch(() => {});
+      } else if (!interaction.replied) {
+        await interaction.reply(message).catch(() => {});
+      }
     }
   }
 });
